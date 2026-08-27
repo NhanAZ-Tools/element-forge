@@ -54,6 +54,15 @@ test("normalizes a restyle rule without losing CSS", () => {
   assert.equal(normalized.selector, ".promo");
   assert.equal(normalized.payload.css, "color: red;");
   assert.equal(normalized.enabled, true);
+  assert.equal(normalized.scope, "single");
+
+  const similar = context.ElementForgeStorage.normalizeRule({
+    domain: "example.com",
+    selector: ".card",
+    action: "hide",
+    scope: "similar",
+  });
+  assert.equal(similar.scope, "similar");
 });
 
 test("stores, filters, toggles, and removes rules by domain", async () => {

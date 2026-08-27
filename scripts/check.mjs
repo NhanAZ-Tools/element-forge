@@ -29,6 +29,12 @@ if (manifest.manifest_version !== 3) {
   throw new Error("manifest.json must use Manifest V3.");
 }
 
+for (const permission of ["activeTab", "scripting", "storage"]) {
+  if (!manifest.permissions?.includes(permission)) {
+    throw new Error(`manifest.json is missing the required ${permission} permission.`);
+  }
+}
+
 assertFile(manifest.action.default_popup);
 const actionIcons = manifest.action.default_icon || {};
 for (const icon of typeof actionIcons === "string" ? [actionIcons] : Object.values(actionIcons)) {

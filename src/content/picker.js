@@ -3,6 +3,111 @@
 
   const { ACTIONS, MODIFY_MODES } = globalScope.ElementForgeConstants;
   const ATTRIBUTE_NAME_PATTERN = /^[^\s"'<>\/=]+$/;
+  const EDITABLE_STYLE_PROPERTIES = [
+    "color",
+    "background-color",
+    "background-image",
+    "font-family",
+    "font-size",
+    "font-weight",
+    "line-height",
+    "letter-spacing",
+    "text-align",
+    "text-decoration-line",
+    "text-transform",
+    "border-radius",
+    "box-shadow",
+    "opacity",
+    "transform",
+    "filter",
+    "margin",
+    "padding",
+  ];
+
+  function formatColor(value) {
+    const match = String(value).match(
+      /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$/i,
+    );
+    if (!match || (match[4] !== undefined && Number(match[4]) !== 1)) {
+      return value;
+    }
+    return `#${match
+      .slice(1, 4)
+      .map((channel) => Number(channel).toString(16).padStart(2, "0"))
+      .join("")}`;
+  }
+
+  function shouldIncludeStyle(property, value) {
+    if (!value) {
+      return false;
+    }
+    if (property === "background-color") {
+      return value !== "rgba(0, 0, 0, 0)" && value !== "transparent";
+    }
+    if (["background-image", "box-shadow", "transform", "filter"].includes(property)) {
+      return value !== "none";
+    }
+    if (property === "opacity") {
+      return value !== "1";
+    }
+    if (["letter-spacing", "text-decoration-line", "text-transform"].includes(property)) {
+      return value !== "normal" && value !== "none";
+    }
+    if (property === "border-radius") {
+      return !value.split(/\s+/).every((part) => part === "0px");
+    }
+    if (property === "margin" || property === "padding") {
+      return !value.split(/\s+/).every((part) => part === "0px");
+    }
+    return true;
+  }
+
+  function buildEditableCssSnapshot(element) {
+    if (!(element instanceof globalScope.Element)) {
+      return "";
+    }
+
+    const declarations = new Map();
+    for (let index = 0; index < element.style.length; index += 1) {
+      const property = element.style.item(index);
+      const value = element.style.getPropertyValue(property).trim();
+      const priority = element.style.getPropertyPriority(property);
+      declarations.set(property, `${value}${priority ? " !important" : ""}`);
+    }
+
+    const computed = globalScope.getComputedStyle(element);
+    for (const property of EDITABLE_STYLE_PROPERTIES) {
+      if (declarations.has(property)) {
+        continue;
+      }
+      let value = computed.getPropertyValue(property).trim();
+      if (!shouldIncludeStyle(property, value)) {
+        continue;
+      }
+      if (property === "color" || property.endsWith("-color")) {
+        value = formatColor(value);
+      }
+      declarations.set(property, value);
+    }
+
+    const borderValues = ["top", "right", "bottom", "left"].map((side) => {
+      return computed.getPropertyValue(`border-${side}`).trim();
+    });
+    const visibleBorders = borderValues.map((value) => value && !/^0px\s+(none|hidden)/.test(value));
+    if (!declarations.has("border") && visibleBorders.some(Boolean)) {
+      if (visibleBorders.every(Boolean) && borderValues.every((value) => value === borderValues[0])) {
+        declarations.set("border", borderValues[0]);
+      } else {
+        ["top", "right", "bottom", "left"].forEach((side, index) => {
+          if (visibleBorders[index] && !declarations.has(`border-${side}`)) {
+            declarations.set(`border-${side}`, borderValues[index]);
+          }
+        });
+      }
+    }
+
+    return Array.from(declarations, ([property, value]) => `${property}: ${value};`).join("\n");
+  }
 
   class VisualPicker {
     constructor({ domain, onSave }) {
@@ -13,7 +118,13 @@
       this.overlay = null;
       this.overlayLabel = null;
       this.panel = null;
+      this.customSelects = [];
       this.selectedElement = null;
+      this.selectorOptions = null;
+      this.selectedScope = "single";
+      this.modifyDrafts = null;
+      this.currentModifyMode = MODIFY_MODES.TEXT;
+      this.currentAttributeName = "";
       this.hoveredElement = null;
       this.phase = "idle";
       this.boundMove = this.handlePointerMove.bind(this);
@@ -39,7 +150,6 @@
 
     mount() {
       const logoUrl = chrome.runtime.getURL("src/assets/pen-square.svg");
-      const fontBaseUrl = chrome.runtime.getURL("src/assets/fonts/");
       this.host = document.createElement("div");
       this.host.dataset.elementForgeRoot = "picker";
       this.host.style.setProperty("all", "initial", "important");
@@ -52,13 +162,8 @@
       this.shadow = this.host.attachShadow({ mode: "open" });
       this.shadow.innerHTML = `
         <style>
-          @font-face { font-family: "Space Grotesk"; src: url("${fontBaseUrl}SpaceGrotesk-Light.ttf") format("truetype"); font-weight: 300; font-style: normal; font-display: swap; }
-          @font-face { font-family: "Space Grotesk"; src: url("${fontBaseUrl}SpaceGrotesk-Regular.ttf") format("truetype"); font-weight: 400; font-style: normal; font-display: swap; }
-          @font-face { font-family: "Space Grotesk"; src: url("${fontBaseUrl}SpaceGrotesk-Medium.ttf") format("truetype"); font-weight: 500; font-style: normal; font-display: swap; }
-          @font-face { font-family: "Space Grotesk"; src: url("${fontBaseUrl}SpaceGrotesk-SemiBold.ttf") format("truetype"); font-weight: 600; font-style: normal; font-display: swap; }
-          @font-face { font-family: "Space Grotesk"; src: url("${fontBaseUrl}SpaceGrotesk-Bold.ttf") format("truetype"); font-weight: 700 900; font-style: normal; font-display: swap; }
           :host { all: initial; color-scheme: light; }
-          * { box-sizing: border-box; font-family: "Space Grotesk", sans-serif; }
+          * { box-sizing: border-box; font-family: "Element Forge Space Grotesk", sans-serif; }
           .highlight {
             position: fixed;
             z-index: 2147483646;
@@ -66,7 +171,7 @@
             pointer-events: none;
             border: 2px solid #e85d6a;
             background: rgba(232, 93, 106, .14);
-            border-radius: 3px;
+            border-radius: 6px;
             box-shadow: 0 0 0 1px rgba(255, 255, 255, .9) inset;
           }
           .highlight-label {
@@ -79,7 +184,7 @@
             color: #fff;
             background: #d84a58;
             border-radius: 5px;
-            font: 600 11px/1.25 "Space Grotesk", sans-serif;
+            font: 600 11px/1.25 "Element Forge Space Grotesk", sans-serif;
             text-overflow: ellipsis;
             white-space: nowrap;
           }
@@ -96,9 +201,9 @@
             color: #2d1f22;
             background: #fffafa;
             border: 1px solid #f0d8db;
-            border-radius: 14px;
+            border-radius: 16px;
             box-shadow: 0 22px 60px rgba(92, 42, 50, .24);
-            font: 400 13px/1.45 "Space Grotesk", sans-serif;
+            font: 400 13px/1.45 "Element Forge Space Grotesk", sans-serif;
             pointer-events: auto;
           }
           .panel.visible { display: block; }
@@ -118,13 +223,50 @@
             color: #342327;
             background: #fff7f8;
             border: 1px solid #ead1d5;
-            border-radius: 8px;
+            border-radius: 10px;
             outline: none;
             font: inherit;
           }
-          textarea { min-height: 76px; resize: vertical; font-family: "Space Grotesk", sans-serif; }
+          textarea { min-height: 76px; resize: vertical; font-family: "Element Forge Space Grotesk", sans-serif; }
+          textarea[name="css"] { overflow-y: hidden; resize: none; }
           input:focus, select:focus, textarea:focus { border-color: #e85d6a; box-shadow: 0 0 0 3px rgba(232, 93, 106, .12); }
           .selector-meta { min-height: 18px; margin-top: 4px; color: #806b70; font-size: 11px; }
+          .scope-options {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 6px;
+            margin-top: 5px;
+          }
+          .scope-option {
+            display: flex;
+            min-height: 38px;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+            padding: 8px 9px;
+            color: #725a5f;
+            background: #fff7f8;
+            border: 1px solid #ead1d5;
+            border-radius: 10px;
+            font: 600 11px/1.2 "Element Forge Space Grotesk", sans-serif;
+            text-align: left;
+          }
+          .scope-option:hover { border-color: #e6bbc0; background: #fff2f4; }
+          .scope-option[aria-pressed="true"] {
+            color: #bd3947;
+            background: #ffe8eb;
+            border-color: #e85d6a;
+            box-shadow: 0 0 0 2px rgba(232, 93, 106, .1);
+          }
+          .scope-count {
+            min-width: 20px;
+            padding: 2px 6px;
+            color: inherit;
+            background: rgba(255, 255, 255, .72);
+            border-radius: 999px;
+            font-size: 10px;
+            text-align: center;
+          }
           .hint { margin: 5px 0 0; color: #806b70; font-size: 11px; }
           .fields[hidden] { display: none; }
           .actions { display: flex; gap: 8px; margin-top: 16px; }
@@ -132,9 +274,9 @@
             min-height: 36px;
             padding: 8px 12px;
             border: 0;
-            border-radius: 8px;
+            border-radius: 10px;
             cursor: pointer;
-            font: 650 12px/1 "Space Grotesk", sans-serif;
+            font: 650 12px/1 "Element Forge Space Grotesk", sans-serif;
           }
           button.primary { flex: 1; color: #fff; background: #e85d6a; }
           button.primary:hover { background: #d84a58; }
@@ -148,16 +290,82 @@
             top: 14px;
             z-index: 2147483647;
             display: none;
-            padding: 8px 12px;
+            min-height: 38px;
+            align-items: center;
+            padding: 9px 15px;
             color: #fff;
-            background: rgba(27, 22, 36, .93);
+            background: #d84a58;
+            border: 1px solid rgba(255, 255, 255, .32);
             border-radius: 999px;
-            box-shadow: 0 6px 18px rgba(0, 0, 0, .18);
-            font: 600 12px/1.2 "Space Grotesk", sans-serif;
+            box-shadow: 0 8px 22px rgba(179, 49, 63, .3);
+            font: 650 13px/1.25 "Element Forge Space Grotesk", sans-serif;
             pointer-events: none;
             transform: translateX(-50%);
           }
-          .picker-tip.visible { display: block; }
+          .picker-tip.visible { display: flex; }
+          select[hidden], .ef-select-menu[hidden] { display: none !important; }
+          .ef-select { position: relative; width: 100%; }
+          .ef-select-trigger {
+            display: flex;
+            width: 100%;
+            min-height: 38px;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 9px 10px;
+            color: #342327;
+            background: #fff7f8;
+            border: 1px solid #ead1d5;
+            border-radius: 10px;
+            outline: none;
+            font: 500 13px/1.35 "Element Forge Space Grotesk", sans-serif;
+            text-align: left;
+          }
+          .ef-select-trigger:hover { border-color: #e6bbc0; background: #fff2f4; }
+          .ef-select-trigger:focus-visible, .ef-select.open .ef-select-trigger {
+            border-color: #e85d6a;
+            box-shadow: 0 0 0 3px rgba(232, 93, 106, .12);
+          }
+          .ef-select-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+          .ef-select-chevron {
+            display: block;
+            width: 12px;
+            height: 12px;
+            flex: 0 0 12px;
+            transition: transform .16s ease;
+          }
+          .ef-select.open .ef-select-chevron { transform: rotate(180deg); }
+          .ef-select-menu {
+            position: absolute;
+            top: calc(100% + 6px);
+            right: 0;
+            left: 0;
+            z-index: 20;
+            display: grid;
+            gap: 3px;
+            overflow-y: auto;
+            overscroll-behavior: contain;
+            padding: 5px;
+            background: #fffdfd;
+            border: 1px solid #edcfd3;
+            border-radius: 12px;
+            box-shadow: 0 14px 34px rgba(88, 38, 47, .18);
+          }
+          .ef-select.open-up .ef-select-menu { top: auto; bottom: calc(100% + 6px); }
+          .ef-select-option {
+            width: 100%;
+            min-height: 34px;
+            padding: 8px 10px;
+            color: #50373c;
+            background: transparent;
+            border: 0;
+            border-radius: 8px;
+            outline: none;
+            font: 500 12px/1.35 "Element Forge Space Grotesk", sans-serif;
+            text-align: left;
+          }
+          .ef-select-option:hover, .ef-select-option:focus-visible { background: #fff0f2; }
+          .ef-select-option.selected { color: #bd3947; background: #ffe3e6; font-weight: 600; }
         </style>
         <div class="highlight"><div class="highlight-label"></div></div>
         <div class="picker-tip">Click an element to forge a rule · Esc to cancel</div>
@@ -167,6 +375,15 @@
           <label for="ef-selector">CSS selector</label>
           <input id="ef-selector" name="selector" spellcheck="false" autocomplete="off">
           <div class="selector-meta" aria-live="polite"></div>
+          <label>Apply to</label>
+          <div class="scope-options" role="group" aria-label="Rule scope">
+            <button class="scope-option" type="button" data-scope="single" aria-pressed="true">
+              <span>This element</span><span class="scope-count">1</span>
+            </button>
+            <button class="scope-option" type="button" data-scope="similar" aria-pressed="false">
+              <span>Similar elements</span><span class="scope-count">1</span>
+            </button>
+          </div>
           <label for="ef-action">Action</label>
           <select id="ef-action" name="action">
             <option value="hide">Hide visually</option>
@@ -175,9 +392,9 @@
             <option value="modify">Modify content or attribute</option>
           </select>
           <div class="fields style-fields" hidden>
-            <label for="ef-css">CSS declarations</label>
+            <label for="ef-css">Edit CSS declarations</label>
             <textarea id="ef-css" name="css" placeholder="color: #e85d6a;\nfont-weight: 700;"></textarea>
-            <p class="hint">Enter declarations only; the selected element is targeted automatically.</p>
+            <p class="hint">Current visual styles are filled from the selected element. Edit declarations only; the selector is handled automatically.</p>
           </div>
           <div class="fields modify-fields" hidden>
             <label for="ef-modify-mode">What to modify</label>
@@ -190,8 +407,8 @@
               <label for="ef-attribute">Attribute name</label>
               <input id="ef-attribute" name="attributeName" spellcheck="false" placeholder="title">
             </div>
-            <label for="ef-value">Replacement value</label>
-            <textarea id="ef-value" name="value" placeholder="New value"></textarea>
+            <label id="ef-value-label" for="ef-value">Edit text</label>
+            <textarea id="ef-value" name="value" placeholder="Edit the current text"></textarea>
           </div>
           <div class="actions">
             <button class="secondary pick-again" type="button">Pick again</button>
@@ -211,13 +428,33 @@
       this.shadow.querySelector(".cancel").addEventListener("click", () => this.stop());
       this.shadow.querySelector(".save").addEventListener("click", () => this.saveRule());
       this.shadow.querySelector('[name="action"]').addEventListener("change", () => this.updateFields());
-      this.shadow.querySelector('[name="modifyMode"]').addEventListener("change", () => this.updateFields());
+      this.shadow
+        .querySelector('[name="css"]')
+        .addEventListener("input", () => this.resizeCssEditor());
+      this.shadow
+        .querySelector('[name="modifyMode"]')
+        .addEventListener("change", () => this.handleModifyModeChange());
+      this.shadow
+        .querySelector('[name="attributeName"]')
+        .addEventListener("input", () => this.handleAttributeNameInput());
+      this.shadow
+        .querySelector('[name="value"]')
+        .addEventListener("input", () => this.saveCurrentModifyDraft());
       this.shadow.querySelector('[name="selector"]').addEventListener("input", () => this.updateMatchCount());
+      for (const scopeButton of this.shadow.querySelectorAll(".scope-option")) {
+        scopeButton.addEventListener("click", () => this.selectScope(scopeButton.dataset.scope));
+      }
+      this.customSelects = globalScope.ElementForgeCustomSelect.enhance(this.shadow);
     }
 
     beginPicking() {
+      for (const customSelect of this.customSelects) {
+        customSelect.close();
+      }
       this.phase = "picking";
       this.selectedElement = null;
+      this.selectorOptions = null;
+      this.modifyDrafts = null;
       this.hoveredElement = null;
       this.panel.classList.remove("visible");
       this.shadow.querySelector(".picker-tip").classList.add("visible");
@@ -265,6 +502,14 @@
     handleKeydown(event) {
       if (event.key === "Escape") {
         event.preventDefault();
+        const openSelects = this.customSelects.filter((customSelect) => customSelect.isOpen);
+        if (openSelects.length) {
+          event.stopImmediatePropagation();
+          for (const customSelect of openSelects) {
+            customSelect.close({ restoreFocus: true });
+          }
+          return;
+        }
         this.stop();
       }
     }
@@ -273,6 +518,9 @@
       const element = this.phase === "editor" ? this.selectedElement : this.hoveredElement;
       if (element && element.isConnected) {
         this.highlight(element);
+      }
+      if (this.phase === "editor") {
+        this.resizeCssEditor();
       }
     }
 
@@ -308,23 +556,133 @@
     }
 
     showEditor() {
-      let selector;
+      let exactSelector;
+      let similarSelector;
       try {
-        selector = globalScope.ElementForgeSelector.generateSelector(this.selectedElement);
+        exactSelector = globalScope.ElementForgeSelector.generateSelector(this.selectedElement);
+        similarSelector = globalScope.ElementForgeSelector.generateSimilarSelector(this.selectedElement);
       } catch (_error) {
-        selector = this.selectedElement.localName;
+        exactSelector = this.selectedElement.localName;
+        similarSelector = exactSelector;
       }
 
-      this.shadow.querySelector('[name="selector"]').value = selector;
+      const exactCount = globalScope.ElementForgeSelector.countMatches(exactSelector).count;
+      const similarCount = globalScope.ElementForgeSelector.countMatches(similarSelector).count;
+      this.selectorOptions = {
+        single: { selector: exactSelector, count: exactCount },
+        similar: { selector: similarSelector, count: similarCount },
+      };
+      this.selectedScope = similarCount > 1 ? "similar" : "single";
+
       this.shadow.querySelector('[name="action"]').value = ACTIONS.HIDE;
-      this.shadow.querySelector('[name="css"]').value = "";
+      this.shadow.querySelector('[name="css"]').value = buildEditableCssSnapshot(
+        this.selectedElement,
+      );
       this.shadow.querySelector('[name="modifyMode"]').value = MODIFY_MODES.TEXT;
       this.shadow.querySelector('[name="attributeName"]').value = "";
-      this.shadow.querySelector('[name="value"]').value = "";
+      this.resetModifyEditor();
+      this.selectScope(this.selectedScope);
+      globalScope.ElementForgeCustomSelect.sync(this.shadow);
       this.panel.classList.add("visible");
       this.updateFields();
       this.updateMatchCount();
       this.highlight(this.selectedElement);
+    }
+
+    selectScope(scope) {
+      if (!this.selectorOptions?.[scope]) {
+        return;
+      }
+      this.selectedScope = scope;
+      this.shadow.querySelector('[name="selector"]').value = this.selectorOptions[scope].selector;
+      for (const button of this.shadow.querySelectorAll(".scope-option")) {
+        const buttonScope = button.dataset.scope;
+        button.setAttribute("aria-pressed", String(buttonScope === scope));
+        button.querySelector(".scope-count").textContent = this.selectorOptions[buttonScope].count;
+      }
+      this.updateMatchCount();
+    }
+
+    resetModifyEditor() {
+      this.currentModifyMode = MODIFY_MODES.TEXT;
+      this.currentAttributeName = "";
+      this.modifyDrafts = {
+        [MODIFY_MODES.TEXT]: this.selectedElement?.textContent ?? "",
+        [MODIFY_MODES.HTML]: this.selectedElement?.innerHTML ?? "",
+        [MODIFY_MODES.ATTRIBUTE]: new Map(),
+      };
+      this.loadCurrentModifyDraft();
+    }
+
+    saveCurrentModifyDraft() {
+      if (!this.modifyDrafts) {
+        return;
+      }
+      const value = this.shadow.querySelector('[name="value"]').value;
+      if (this.currentModifyMode === MODIFY_MODES.ATTRIBUTE) {
+        this.modifyDrafts[MODIFY_MODES.ATTRIBUTE].set(this.currentAttributeName, value);
+      } else {
+        this.modifyDrafts[this.currentModifyMode] = value;
+      }
+    }
+
+    loadCurrentModifyDraft() {
+      if (!this.modifyDrafts) {
+        return;
+      }
+
+      const valueField = this.shadow.querySelector('[name="value"]');
+      const valueLabel = this.shadow.querySelector("#ef-value-label");
+      if (this.currentModifyMode === MODIFY_MODES.TEXT) {
+        valueLabel.textContent = "Edit text";
+        valueField.placeholder = "Edit the current text";
+        valueField.value = this.modifyDrafts[MODIFY_MODES.TEXT];
+        return;
+      }
+      if (this.currentModifyMode === MODIFY_MODES.HTML) {
+        valueLabel.textContent = "Edit HTML";
+        valueField.placeholder = "Edit the current HTML";
+        valueField.value = this.modifyDrafts[MODIFY_MODES.HTML];
+        return;
+      }
+
+      valueLabel.textContent = "Edit attribute value";
+      valueField.placeholder = this.currentAttributeName
+        ? `Edit the current ${this.currentAttributeName} value`
+        : "Enter an attribute name first";
+      if (!this.currentAttributeName) {
+        valueField.value = "";
+        return;
+      }
+      const attributeDrafts = this.modifyDrafts[MODIFY_MODES.ATTRIBUTE];
+      if (!attributeDrafts.has(this.currentAttributeName)) {
+        attributeDrafts.set(
+          this.currentAttributeName,
+          this.selectedElement?.getAttribute(this.currentAttributeName) ?? "",
+        );
+      }
+      valueField.value = attributeDrafts.get(this.currentAttributeName);
+    }
+
+    handleModifyModeChange() {
+      this.saveCurrentModifyDraft();
+      this.currentModifyMode = this.shadow.querySelector('[name="modifyMode"]').value;
+      this.currentAttributeName = this.shadow
+        .querySelector('[name="attributeName"]')
+        .value.trim();
+      this.loadCurrentModifyDraft();
+      this.updateFields();
+    }
+
+    handleAttributeNameInput() {
+      if (this.currentModifyMode !== MODIFY_MODES.ATTRIBUTE) {
+        return;
+      }
+      this.saveCurrentModifyDraft();
+      this.currentAttributeName = this.shadow
+        .querySelector('[name="attributeName"]')
+        .value.trim();
+      this.loadCurrentModifyDraft();
     }
 
     updateFields() {
@@ -334,6 +692,22 @@
       this.shadow.querySelector(".modify-fields").hidden = action !== ACTIONS.MODIFY;
       this.shadow.querySelector(".attribute-field").hidden =
         action !== ACTIONS.MODIFY || modifyMode !== MODIFY_MODES.ATTRIBUTE;
+      if (action === ACTIONS.RESTYLE) {
+        globalScope.requestAnimationFrame(() => this.resizeCssEditor());
+      }
+    }
+
+    resizeCssEditor() {
+      const field = this.shadow?.querySelector('[name="css"]');
+      if (!field || field.closest(".style-fields").hidden) {
+        return;
+      }
+
+      const maximumHeight = Math.max(180, Math.floor(globalScope.innerHeight * 0.44));
+      field.style.height = "auto";
+      const contentHeight = field.scrollHeight + 2;
+      field.style.height = `${Math.max(76, Math.min(contentHeight, maximumHeight))}px`;
+      field.style.overflowY = contentHeight > maximumHeight ? "auto" : "hidden";
     }
 
     updateMatchCount() {
@@ -397,6 +771,7 @@
         await this.onSave({
           domain: this.domain,
           selector,
+          scope: this.selectedScope,
           action,
           payload,
           enabled: true,
@@ -425,6 +800,9 @@
       document.removeEventListener("keydown", this.boundKeydown, true);
       globalScope.removeEventListener("scroll", this.boundViewportChange, true);
       globalScope.removeEventListener("resize", this.boundViewportChange, true);
+      for (const customSelect of this.customSelects) {
+        customSelect.destroy();
+      }
       this.host.remove();
       this.phase = "idle";
       this.host = null;
@@ -432,7 +810,9 @@
       this.overlay = null;
       this.overlayLabel = null;
       this.panel = null;
+      this.customSelects = [];
       this.selectedElement = null;
+      this.modifyDrafts = null;
       this.hoveredElement = null;
     }
   }

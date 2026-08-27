@@ -22,7 +22,7 @@ The interface uses a modern pastel-red palette led by `#e85d6a`, the bundled `pe
 1. Open `chrome://extensions` in Chrome or `edge://extensions` in Edge.
 2. Enable **Developer mode**.
 3. Choose **Load unpacked** and select this project folder.
-4. Refresh any already-open website once so its content script is loaded.
+4. Open Element Forge on any normal website. Existing tabs are connected automatically when you pick an element, so a page refresh is not required.
 
 Browser-owned pages such as `chrome://settings`, extension stores, and built-in PDF viewers cannot be changed by extensions.
 
@@ -49,6 +49,7 @@ src/
     constants.js       Shared action and message names
     storage.js         Rule schema, validation, and persistence
     selector.js        CSS selector generation and match counting
+    custom-select.js   Accessible, fully styled dropdown component
   content/
     rule-engine.js     Reversible rule application and DOM observation
     picker.js          Shadow-DOM-isolated picker and in-page editor
@@ -62,6 +63,8 @@ scripts/render-icons.mjs  Rebuild PNG icons from the vector logo
 scripts/smoke.mjs      Isolated browser integration smoke test
 test/storage.test.cjs  Rule-store behavior tests
 ```
+
+See `ICON-INVENTORY.md` for every icon or symbol currently used and suggested keywords for sourcing replacement vectors.
 
 ## Rule shape
 

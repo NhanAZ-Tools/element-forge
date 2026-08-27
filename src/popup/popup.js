@@ -33,6 +33,7 @@
     attributeEditor: document.querySelector("#attribute-editor"),
     attribute: document.querySelector("#rule-attribute"),
     value: document.querySelector("#rule-value"),
+    valueLabel: document.querySelector("#rule-value-label"),
     saveEdit: document.querySelector("#save-edit"),
   };
 
@@ -57,7 +58,9 @@
 
       chrome.tabs.sendMessage(activeTab.id, message, (response) => {
         if (chrome.runtime.lastError) {
-          reject(new Error(chrome.runtime.lastError.message));
+          const error = new Error(chrome.runtime.lastError.message);
+          error.isConnectionFailure = true;
+          reject(error);
           return;
         }
         if (response && response.ok === false) {
@@ -67,6 +70,47 @@
         resolve(response);
       });
     });
+  }
+
+  function injectContentScripts() {
+    return new Promise((resolve, reject) => {
+      if (!activeTab || typeof activeTab.id !== "number") {
+        reject(new Error("No active tab is available."));
+        return;
+      }
+
+      const files = chrome.runtime.getManifest().content_scripts?.[0]?.js || [];
+      if (!files.length) {
+        reject(new Error("The extension content scripts are not configured."));
+        return;
+      }
+
+      chrome.scripting.executeScript(
+        {
+          target: { tabId: activeTab.id, frameIds: [0] },
+          files,
+        },
+        () => {
+          if (chrome.runtime.lastError) {
+            reject(new Error(chrome.runtime.lastError.message));
+            return;
+          }
+          resolve();
+        },
+      );
+    });
+  }
+
+  async function sendToActiveTabWithRecovery(message) {
+    try {
+      return await sendToActiveTab(message);
+    } catch (error) {
+      if (!error.isConnectionFailure || !currentDomain) {
+        throw error;
+      }
+      await injectContentScripts();
+      return sendToActiveTab(message);
+    }
   }
 
   function getDomainFromTab(tab) {
@@ -122,7 +166,9 @@
     const dot = document.createElement("span");
     dot.className = "action-dot";
     const actionText = document.createElement("span");
-    actionText.textContent = ACTION_LABELS[rule.action];
+    actionText.textContent = `${ACTION_LABELS[rule.action]}${
+      rule.scope === "similar" ? " · Similar" : ""
+    }`;
     action.append(dot, actionText);
     const selector = document.createElement("code");
     selector.className = "rule-selector";
@@ -137,13 +183,19 @@
     editButton.type = "button";
     editButton.title = "Edit rule";
     editButton.setAttribute("aria-label", "Edit rule");
-    editButton.textContent = "✎";
+    const editIcon = document.createElement("img");
+    editIcon.src = chrome.runtime.getURL("src/assets/icons/pencil.svg");
+    editIcon.alt = "";
+    editButton.append(editIcon);
     const deleteButton = document.createElement("button");
     deleteButton.className = "icon-button delete-rule";
     deleteButton.type = "button";
     deleteButton.title = "Delete rule";
     deleteButton.setAttribute("aria-label", "Delete rule");
-    deleteButton.textContent = "×";
+    const deleteIcon = document.createElement("img");
+    deleteIcon.src = chrome.runtime.getURL("src/assets/icons/trash-xmark.svg");
+    deleteIcon.alt = "";
+    deleteButton.append(deleteIcon);
     buttons.append(editButton, deleteButton);
 
     toggle.addEventListener("change", () => toggleRule(rule, toggle));
@@ -168,7 +220,11 @@
   }
 
   async function deleteRule(rule, button) {
-    const confirmed = globalScope.confirm(`Delete this ${ACTION_LABELS[rule.action].toLowerCase()} rule?`);
+    const confirmed = await globalScope.ElementForgeModal.confirm({
+      title: "Delete this rule?",
+      message: `The ${ACTION_LABELS[rule.action].toLowerCase()} rule for this site will be permanently removed.`,
+      confirmLabel: "Delete rule",
+    });
     if (!confirmed) {
       return;
     }
@@ -196,6 +252,7 @@
     elements.modifyMode.value = rule.payload.mode || MODIFY_MODES.TEXT;
     elements.attribute.value = rule.payload.attributeName || "";
     elements.value.value = rule.payload.value || "";
+    globalScope.ElementForgeCustomSelect.sync(document);
     elements.editor.hidden = false;
     updateEditorFields();
     elements.selector.focus();
@@ -209,10 +266,36 @@
 
   function updateEditorFields() {
     const action = elements.action.value;
+    const modifyMode = elements.modifyMode.value;
     elements.styleEditor.hidden = action !== ACTIONS.RESTYLE;
     elements.modifyEditor.hidden = action !== ACTIONS.MODIFY;
     elements.attributeEditor.hidden =
-      action !== ACTIONS.MODIFY || elements.modifyMode.value !== MODIFY_MODES.ATTRIBUTE;
+      action !== ACTIONS.MODIFY || modifyMode !== MODIFY_MODES.ATTRIBUTE;
+    if (action === ACTIONS.RESTYLE) {
+      globalScope.requestAnimationFrame(resizeCssEditor);
+    }
+
+    if (modifyMode === MODIFY_MODES.HTML) {
+      elements.valueLabel.textContent = "Edit HTML";
+      elements.value.placeholder = "Edit the saved HTML";
+    } else if (modifyMode === MODIFY_MODES.ATTRIBUTE) {
+      elements.valueLabel.textContent = "Edit attribute value";
+      elements.value.placeholder = "Edit the saved attribute value";
+    } else {
+      elements.valueLabel.textContent = "Edit text";
+      elements.value.placeholder = "Edit the saved text";
+    }
+  }
+
+  function resizeCssEditor() {
+    if (elements.styleEditor.hidden) {
+      return;
+    }
+    const maximumHeight = Math.max(160, Math.floor(globalScope.innerHeight * 0.42));
+    elements.css.style.height = "auto";
+    const contentHeight = elements.css.scrollHeight + 2;
+    elements.css.style.height = `${Math.max(64, Math.min(contentHeight, maximumHeight))}px`;
+    elements.css.style.overflowY = contentHeight > maximumHeight ? "auto" : "hidden";
   }
 
   function testSelectorSyntax(selector) {
@@ -277,7 +360,7 @@
 
   async function notifyRulesChanged() {
     try {
-      await sendToActiveTab({ type: MESSAGE_TYPES.RULES_CHANGED });
+      await sendToActiveTabWithRecovery({ type: MESSAGE_TYPES.RULES_CHANGED });
     } catch (_error) {
       // Storage remains the source of truth. A restricted or stale page will
       // receive the latest rules when it is next loaded.
@@ -287,11 +370,11 @@
   async function pickElement() {
     elements.pick.disabled = true;
     try {
-      await sendToActiveTab({ type: MESSAGE_TYPES.START_PICKER });
+      await sendToActiveTabWithRecovery({ type: MESSAGE_TYPES.START_PICKER });
       globalScope.close();
     } catch (_error) {
       elements.pick.disabled = false;
-      showNotice("Element Forge cannot access this page. On a normal website, refresh the tab once after installing the extension and try again.");
+      showNotice("Element Forge cannot modify this browser-protected page.");
     }
   }
 
@@ -326,9 +409,11 @@
   elements.pick.addEventListener("click", pickElement);
   elements.action.addEventListener("change", updateEditorFields);
   elements.modifyMode.addEventListener("change", updateEditorFields);
+  elements.css.addEventListener("input", resizeCssEditor);
   elements.saveEdit.addEventListener("click", saveEdit);
   document.querySelector("#cancel-edit").addEventListener("click", closeEditor);
   document.querySelector("#close-editor").addEventListener("click", closeEditor);
 
+  globalScope.ElementForgeCustomSelect.enhance(document);
   initialize();
 })(globalThis);

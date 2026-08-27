@@ -6,7 +6,8 @@
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvflVqeibOD/ZGPcLsVGnRdfFDQJI1d3SVSReQBNv3EW4LFhodTO38fKqlx90DYFHi5iRGH01iAQ3XVuaTHyVHMfEZWEeN0cgUb80TwzvD4ruy6JE9ZDuSEuMMkSCLz0u/34M+MDnBi7oSaCQZIdi+RB+IL3DIiopDuVbY4/zMPoJZUWMH/XmxBI3BRi4fIdp3flnqs6IvSV0JLrbWzjen21X3QaAy3OEeYM5eDnOjzXtHsitoFyRkVeFeCXVQL/fKvOuLfpWmGQc47mkTecxKKrbxHDeU3tWu0TMyRfof3iZsmz3TSCxtUvSp/46ePZmwc4dbLgBPSvVdtbuSg6LfQIDAQAB",
   "permissions": [
     "storage",
-    "activeTab"
+    "activeTab",
+    "scripting"
   ],
   "host_permissions": [
     "<all_urls>"
@@ -29,6 +30,7 @@
     {
       "resources": [
         "src/assets/pen-square.svg",
+        "src/assets/icons/*.svg",
         "src/assets/fonts/*.ttf"
       ],
       "matches": [
@@ -45,6 +47,8 @@
         "src/shared/constants.js",
         "src/shared/storage.js",
         "src/shared/selector.js",
+        "src/shared/custom-select.js",
+        "src/shared/font-loader.js",
         "src/content/rule-engine.js",
         "src/content/picker.js",
         "src/content/content.js"

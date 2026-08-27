@@ -50,6 +50,7 @@
       id: String(source.id || makeId()),
       domain: String(source.domain || "").trim().toLowerCase(),
       selector: String(source.selector || "").trim(),
+      scope: source.scope === "similar" ? "similar" : "single",
       action,
       payload: normalizePayload(action, source.payload),
       enabled: source.enabled !== false,

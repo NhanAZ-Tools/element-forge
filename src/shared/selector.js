@@ -104,6 +104,77 @@
     return segments.join(" > ");
   }
 
+  function generateSimilarSelector(element) {
+    if (!(element instanceof globalScope.Element)) {
+      throw new TypeError("A page element is required.");
+    }
+
+    const ownerDocument = element.ownerDocument;
+    const tagName = element.localName;
+    const classNames = Array.from(element.classList || [])
+      .filter((name) => name && name.length < 64)
+      .slice(0, 6);
+    const candidates = [];
+    const addCandidate = (selector) => {
+      if (selector && !candidates.includes(selector)) {
+        candidates.push(selector);
+      }
+    };
+
+    const sharedAttributes = ["data-testid", "data-test", "data-qa", "role", "itemprop"];
+    for (const attributeName of sharedAttributes) {
+      const value = element.getAttribute(attributeName);
+      if (value && value.length <= 120) {
+        addCandidate(`${tagName}[${attributeName}="${escapeAttributeValue(value)}"]`);
+      }
+    }
+
+    for (let length = classNames.length; length >= 1; length -= 1) {
+      addCandidate(
+        `${tagName}${classNames
+          .slice(0, length)
+          .map((name) => `.${cssEscape(name)}`)
+          .join("")}`,
+      );
+    }
+    for (const className of classNames) {
+      addCandidate(`${tagName}.${cssEscape(className)}`);
+    }
+
+    const parent = element.parentElement;
+    if (parent) {
+      let parentSelector = "";
+      if (parent.id) {
+        parentSelector = `#${cssEscape(parent.id)}`;
+      } else {
+        const parentClasses = Array.from(parent.classList || [])
+          .filter((name) => name && name.length < 64)
+          .slice(0, 2);
+        if (parentClasses.length) {
+          parentSelector = `${parent.localName}${parentClasses
+            .map((name) => `.${cssEscape(name)}`)
+            .join("")}`;
+        }
+      }
+      if (parentSelector) {
+        addCandidate(`${parentSelector} > ${tagName}`);
+      }
+    }
+
+    for (const selector of candidates) {
+      try {
+        const matches = ownerDocument.querySelectorAll(selector);
+        if (matches.length > 1 && matches.length <= 500 && Array.from(matches).includes(element)) {
+          return selector;
+        }
+      } catch (_error) {
+        // Ignore malformed page-provided class and attribute values.
+      }
+    }
+
+    return generateSelector(element);
+  }
+
   function countMatches(selector, ownerDocument = globalScope.document) {
     try {
       return { count: ownerDocument.querySelectorAll(selector).length, error: null };
@@ -114,6 +185,7 @@
 
   globalScope.ElementForgeSelector = Object.freeze({
     generateSelector,
+    generateSimilarSelector,
     countMatches,
   });
 })(globalThis);

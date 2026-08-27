@@ -7,6 +7,8 @@
     <link rel="stylesheet" href="popup.css">
     <script src="../shared/constants.js" defer></script>
     <script src="../shared/storage.js" defer></script>
+    <script src="../shared/custom-select.js" defer></script>
+    <script src="../shared/modal.js" defer></script>
     <script src="popup.js" defer></script>
   </head>
   <body>
@@ -25,7 +27,7 @@
           <strong class="domain" id="domain">Loading…</strong>
         </div>
         <button class="primary" id="pick-element" type="button">
-          <span aria-hidden="true">⌖</span>
+          <img class="button-icon" src="../assets/icons/square-crosshair.svg" alt="">
           Pick element
         </button>
       </section>
@@ -39,7 +41,7 @@
         </div>
         <div class="rule-list" id="rule-list"></div>
         <div class="empty-state" id="empty-state" hidden>
-          <div class="empty-icon" aria-hidden="true">◇</div>
+          <img class="empty-icon" src="../assets/icons/rhombus.svg" alt="">
           <strong>No rules yet</strong>
           <p>Pick an element on the page to create your first rule.</p>
         </div>
@@ -48,7 +50,9 @@
       <section class="editor" id="editor" aria-labelledby="editor-heading" hidden>
         <div class="section-title">
           <h2 id="editor-heading">Edit rule</h2>
-          <button class="icon-button" id="close-editor" type="button" aria-label="Close editor">×</button>
+          <button class="icon-button" id="close-editor" type="button" aria-label="Close editor">
+            <img src="../assets/icons/cross-small.svg" alt="">
+          </button>
         </div>
 
         <label for="rule-selector">CSS selector</label>
@@ -63,7 +67,7 @@
         </select>
 
         <div id="style-editor" hidden>
-          <label for="rule-css">CSS declarations</label>
+          <label for="rule-css">Edit CSS declarations</label>
           <textarea id="rule-css" spellcheck="false" placeholder="color: #e85d6a;"></textarea>
         </div>
 
@@ -78,8 +82,8 @@
             <label for="rule-attribute">Attribute name</label>
             <input id="rule-attribute" spellcheck="false" placeholder="title">
           </div>
-          <label for="rule-value">Replacement value</label>
-          <textarea id="rule-value" placeholder="New value"></textarea>
+          <label id="rule-value-label" for="rule-value">Edit text</label>
+          <textarea id="rule-value" placeholder="Edit the saved text"></textarea>
         </div>
 
         <div class="editor-actions">

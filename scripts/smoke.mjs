@@ -12,13 +12,21 @@ const fixture = `<!doctype html>
 <html>
   <head>
     <meta charset="utf-8">
-    <style>#link { color: rgb(0, 0, 0); }</style>
+    <style>
+      #link { color: rgb(0, 0, 0); }
+      .catalog-card { color: rgb(51, 68, 85); font-size: 18px; font-weight: 600; border-radius: 12px; }
+    </style>
   </head>
   <body>
     <aside class="promo">Promotion</aside>
     <p id="message"><strong>Old message</strong></p>
     <a id="link" href="#test">Link</a>
     <section id="remove">Remove me</section>
+    <main id="catalog">
+      <article class="catalog-card" data-label="First card"><strong>Card one</strong></article>
+      <article class="catalog-card">Card two</article>
+      <article class="catalog-card">Card three</article>
+    </main>
   </body>
 </html>`;
 
@@ -272,20 +280,69 @@ try {
     const logo = document.querySelector(".logo");
     return {
       fontFamily: getComputedStyle(document.documentElement).fontFamily,
+      visibleFonts: [...new Set(Array.from(document.querySelectorAll("body *"))
+        .filter((element) => getComputedStyle(element).display !== "none")
+        .map((element) => getComputedStyle(element).fontFamily))],
       primaryColor: getComputedStyle(document.querySelector("#pick-element")).backgroundColor,
-      logoLoaded: Boolean(logo?.complete && logo.naturalWidth > 0)
+      logoLoaded: Boolean(logo?.complete && logo.naturalWidth > 0),
+      staticIconsLoaded: Array.from(document.images).every((image) => image.complete && image.naturalWidth > 0),
+      customSelectReady: document.querySelector("#rule-action").hidden &&
+        Boolean(document.querySelector("#rule-action-trigger"))
     };
   })()`);
   assert.match(popupTheme.fontFamily, /Space Grotesk/);
+  assert.equal(
+    popupTheme.visibleFonts.every((font) => font.includes("Space Grotesk")),
+    true,
+    `Unexpected popup font stack: ${JSON.stringify(popupTheme.visibleFonts)}`,
+  );
   assert.equal(popupTheme.primaryColor, "rgb(232, 93, 106)");
   assert.equal(popupTheme.logoLoaded, true);
+  assert.equal(popupTheme.staticIconsLoaded, true);
+  assert.equal(popupTheme.customSelectReady, true);
+
+  const modalTheme = await extensionSession.evaluate(`(async () => {
+    const decision = ElementForgeModal.confirm({
+      title: "Delete this rule?",
+      message: "The hide rule for this site will be permanently removed.",
+      confirmLabel: "Delete rule"
+    });
+    await new Promise(requestAnimationFrame);
+    const layer = document.querySelector(".modal-layer");
+    const card = layer.querySelector(".modal-card");
+    const cancel = layer.querySelector(".modal-cancel");
+    const rectangle = card.getBoundingClientRect();
+    const audit = {
+      visible: !layer.hidden && getComputedStyle(layer).display !== "none",
+      title: layer.querySelector("#modal-title").textContent,
+      fontFamily: getComputedStyle(card).fontFamily,
+      backgroundColor: getComputedStyle(card).backgroundColor,
+      borderRadius: getComputedStyle(card).borderRadius,
+      fitsPopup: rectangle.left >= 0 && rectangle.right <= innerWidth &&
+        rectangle.top >= 0 && rectangle.bottom <= innerHeight,
+      cancelFocused: document.activeElement === cancel
+    };
+    cancel.click();
+    audit.cancelResult = await decision;
+    audit.closed = layer.hidden;
+    return audit;
+  })()`);
+  assert.equal(modalTheme.visible, true);
+  assert.equal(modalTheme.title, "Delete this rule?");
+  assert.match(modalTheme.fontFamily, /Space Grotesk/);
+  assert.equal(modalTheme.backgroundColor, "rgb(255, 250, 250)");
+  assert.equal(modalTheme.borderRadius, "16px");
+  assert.equal(modalTheme.fitsPopup, true);
+  assert.equal(modalTheme.cancelFocused, true);
+  assert.equal(modalTheme.cancelResult, false);
+  assert.equal(modalTheme.closed, true);
 
   const domain = "127.0.0.1";
   const now = new Date().toISOString();
   const rules = [
     { id: "hide", domain, selector: ".promo", action: "hide", payload: {}, enabled: true, createdAt: now, updatedAt: now },
     { id: "remove", domain, selector: "#remove", action: "remove", payload: {}, enabled: true, createdAt: now, updatedAt: now },
-    { id: "style", domain, selector: "#link", action: "restyle", payload: { css: "color: rgb(124, 58, 237) !important;" }, enabled: true, createdAt: now, updatedAt: now },
+    { id: "style", domain, selector: "#link", action: "restyle", payload: { css: "color: rgb(232, 93, 106) !important;" }, enabled: true, createdAt: now, updatedAt: now },
     { id: "modify", domain, selector: "#message", action: "modify", payload: { mode: "text", value: "Forged", attributeName: "" }, enabled: true, createdAt: now, updatedAt: now },
   ];
   await extensionSession.evaluate(`new Promise((resolve, reject) => {
@@ -302,7 +359,7 @@ try {
       getComputedStyle(document.querySelector(".promo")).display === "none" &&
       document.querySelector("#remove") === null &&
       document.querySelector("#message").textContent === "Forged" &&
-      getComputedStyle(document.querySelector("#link")).color === "rgb(124, 58, 237)"`,
+      getComputedStyle(document.querySelector("#link")).color === "rgb(232, 93, 106)"`,
   );
 
   await extensionSession.evaluate(`new Promise((resolve, reject) => {
@@ -323,6 +380,26 @@ try {
   );
 
   await fetch(`http://127.0.0.1:${debugPort}/json/activate/${pageTarget.id}`);
+  const injectionProbe = await extensionSession.evaluate(`new Promise((resolve, reject) => {
+    chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
+      chrome.scripting.executeScript({
+        target: { tabId: tab.id, frameIds: [0] },
+        func: () => {
+          document.documentElement.dataset.elementForgeInjectionProbe = "ready";
+          return location.protocol;
+        }
+      }, (results) => {
+        chrome.runtime.lastError
+          ? reject(new Error(chrome.runtime.lastError.message))
+          : resolve(results?.[0]?.result || null);
+      });
+    });
+  })`);
+  assert.equal(injectionProbe, "http:");
+  assert.equal(
+    await pageSession.evaluate(`document.documentElement.dataset.elementForgeInjectionProbe`),
+    "ready",
+  );
   const pickerResponse = await extensionSession.evaluate(`new Promise((resolve, reject) => {
     chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
       chrome.tabs.sendMessage(tab.id, { type: "element-forge:start-picker" }, (response) => {
@@ -336,7 +413,7 @@ try {
     `document.querySelector('[data-element-forge-root="picker"]') !== null`,
   );
   const pickPoint = await pageSession.evaluate(`(() => {
-    const rectangle = document.querySelector(".promo").getBoundingClientRect();
+    const rectangle = document.querySelector(".catalog-card").getBoundingClientRect();
     return { x: rectangle.left + rectangle.width / 2, y: rectangle.top + rectangle.height / 2 };
   })()`);
   await pageSession.send("Input.dispatchMouseEvent", {
@@ -363,22 +440,125 @@ try {
     `(() => {
       const shadow = document.querySelector('[data-element-forge-root="picker"]')?.shadowRoot;
       return shadow?.querySelector(".panel")?.classList.contains("visible") &&
-        shadow.querySelector('[name="selector"]').value.includes("promo");
+        shadow.querySelector('[name="selector"]').value.includes("catalog-card") &&
+        shadow.querySelector('[data-scope="similar"]').getAttribute("aria-pressed") === "true" &&
+        shadow.querySelector(".selector-meta").textContent.startsWith("3 matching");
     })()`,
   );
   const pickerTheme = await pageSession.evaluate(`(async () => {
     const shadow = document.querySelector('[data-element-forge-root="picker"]').shadowRoot;
     await document.fonts.ready;
     const logo = shadow.querySelector(".mark");
+    const pickerTip = shadow.querySelector(".picker-tip");
+    const actionSelect = shadow.querySelector('[name="action"]');
+    const actionTrigger = shadow.querySelector("#ef-action-trigger");
+    actionTrigger.click();
+    await new Promise(requestAnimationFrame);
+    const option = shadow.querySelector('.ef-select-option[data-value="restyle"]');
+    const customMenuOpen = !shadow.querySelector(".ef-select-menu").hidden;
+    const openedUp = actionTrigger.nextElementSibling.parentElement.classList.contains("open-up");
+    const optionFont = getComputedStyle(option).fontFamily;
+    option.click();
+    await new Promise(requestAnimationFrame);
+    const selectedRestyle = actionSelect.value === "restyle" &&
+      !shadow.querySelector(".style-fields").hidden;
+    const cssField = shadow.querySelector('[name="css"]');
+    const prefilledCss = cssField.value;
+    const cssEditorExpanded = cssField.clientHeight >= cssField.scrollHeight;
+    const cssEditorHeight = cssField.getBoundingClientRect().height;
+    const cssEditorOverflow = getComputedStyle(cssField).overflowY;
+    actionSelect.value = "modify";
+    actionSelect.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+    const modifyMode = shadow.querySelector('[name="modifyMode"]');
+    const attributeName = shadow.querySelector('[name="attributeName"]');
+    const valueField = shadow.querySelector('[name="value"]');
+    const valueLabel = shadow.querySelector("#ef-value-label");
+    const prefilledText = valueField.value;
+    const textLabel = valueLabel.textContent;
+    modifyMode.value = "html";
+    modifyMode.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+    const prefilledHtml = valueField.value;
+    const htmlLabel = valueLabel.textContent;
+    modifyMode.value = "attribute";
+    modifyMode.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+    attributeName.value = "data-label";
+    attributeName.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    const prefilledAttribute = valueField.value;
+    const attributeLabel = valueLabel.textContent;
+    modifyMode.value = "text";
+    modifyMode.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+    valueField.value = "Edited card one";
+    valueField.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    modifyMode.value = "html";
+    modifyMode.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+    modifyMode.value = "text";
+    modifyMode.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
     return {
       fontFamily: getComputedStyle(shadow.querySelector(".panel")).fontFamily,
+      visibleFonts: [...new Set(Array.from(shadow.querySelectorAll("*"))
+        .filter((element) => getComputedStyle(element).display !== "none")
+        .map((element) => getComputedStyle(element).fontFamily))],
       primaryColor: getComputedStyle(shadow.querySelector(".primary")).backgroundColor,
-      logoLoaded: Boolean(logo?.complete && logo.naturalWidth > 0)
+      pickerTipColor: getComputedStyle(pickerTip).backgroundColor,
+      pickerTipFontSize: getComputedStyle(pickerTip).fontSize,
+      pickerTipMinHeight: getComputedStyle(pickerTip).minHeight,
+      logoLoaded: Boolean(logo?.complete && logo.naturalWidth > 0),
+      nativeSelectHidden: actionSelect.hidden,
+      customMenuOpen,
+      openedUp,
+      optionFont,
+      loadedFontFaces: Array.from(document.fonts)
+        .filter((face) => face.family.includes("Element Forge Space Grotesk") && face.status === "loaded")
+        .length,
+      selectedScope: shadow.querySelector('[data-scope="similar"]').getAttribute("aria-pressed"),
+      selectorMatchCount: document.querySelectorAll(shadow.querySelector('[name="selector"]').value).length,
+      selectedRestyle,
+      prefilledCss,
+      cssEditorExpanded,
+      cssEditorHeight,
+      cssEditorOverflow,
+      prefilledText,
+      textLabel,
+      prefilledHtml,
+      htmlLabel,
+      prefilledAttribute,
+      attributeLabel,
+      textDraftPreserved: valueField.value
     };
   })()`);
   assert.match(pickerTheme.fontFamily, /Space Grotesk/);
+  assert.equal(
+    pickerTheme.visibleFonts.every((font) => font.includes("Space Grotesk")),
+    true,
+    `Unexpected picker font stack: ${JSON.stringify(pickerTheme.visibleFonts)}`,
+  );
   assert.equal(pickerTheme.primaryColor, "rgb(232, 93, 106)");
+  assert.equal(pickerTheme.pickerTipColor, "rgb(216, 74, 88)");
+  assert.equal(pickerTheme.pickerTipFontSize, "13px");
+  assert.equal(pickerTheme.pickerTipMinHeight, "38px");
   assert.equal(pickerTheme.logoLoaded, true);
+  assert.equal(pickerTheme.nativeSelectHidden, true);
+  assert.equal(pickerTheme.customMenuOpen, true);
+  assert.equal(pickerTheme.openedUp, true);
+  assert.match(pickerTheme.optionFont, /Space Grotesk/);
+  assert.equal(pickerTheme.loadedFontFaces, 5);
+  assert.equal(pickerTheme.selectedScope, "true");
+  assert.equal(pickerTheme.selectorMatchCount, 3);
+  assert.equal(pickerTheme.selectedRestyle, true);
+  assert.match(pickerTheme.prefilledCss, /color: #334455;/);
+  assert.match(pickerTheme.prefilledCss, /font-size: 18px;/);
+  assert.match(pickerTheme.prefilledCss, /font-weight: 600;/);
+  assert.match(pickerTheme.prefilledCss, /border-radius: 12px;/);
+  assert.equal(pickerTheme.cssEditorExpanded, true);
+  assert.ok(pickerTheme.cssEditorHeight > 76);
+  assert.equal(pickerTheme.cssEditorOverflow, "hidden");
+  assert.equal(pickerTheme.prefilledText, "Card one");
+  assert.equal(pickerTheme.textLabel, "Edit text");
+  assert.equal(pickerTheme.prefilledHtml, "<strong>Card one</strong>");
+  assert.equal(pickerTheme.htmlLabel, "Edit HTML");
+  assert.equal(pickerTheme.prefilledAttribute, "First card");
+  assert.equal(pickerTheme.attributeLabel, "Edit attribute value");
+  assert.equal(pickerTheme.textDraftPreserved, "Edited card one");
   await pageSession.send("Input.dispatchKeyEvent", {
     type: "keyDown",
     key: "Escape",
@@ -396,7 +576,7 @@ try {
     `document.querySelector('[data-element-forge-root="picker"]') === null`,
   );
 
-  console.log("Browser smoke test passed: all four actions, live disable/restore, and visual picker selection/cancel.");
+  console.log("Browser smoke test passed: rules, loaded fonts, vector icons, branded modal, adaptive dropdowns, similar-element scope, prefilled modify fields, branding, and picker interactions.");
 } finally {
   extensionSession?.close();
   pageSession?.close();

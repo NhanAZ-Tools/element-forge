@@ -38,6 +38,7 @@
 
   async function startPicker() {
     await waitForDocumentElement();
+    await globalScope.ElementForgeFontLoader.ensureLoaded();
     if (!picker || picker.phase === "idle") {
       picker = new globalScope.ElementForgeVisualPicker({
         domain,
