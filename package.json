@@ -1,0 +1,12 @@
+{
+  "name": "element-forge",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A dependency-free Manifest V3 visual element rule editor.",
+  "scripts": {
+    "check": "node scripts/check.mjs",
+    "icons": "node scripts/render-icons.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "test": "node --test"
+  }
+}

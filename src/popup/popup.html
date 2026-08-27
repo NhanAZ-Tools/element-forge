@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Element Forge</title>
+    <link rel="stylesheet" href="popup.css">
+    <script src="../shared/constants.js" defer></script>
+    <script src="../shared/storage.js" defer></script>
+    <script src="popup.js" defer></script>
+  </head>
+  <body>
+    <main class="app">
+      <header class="header">
+        <img class="logo" src="../assets/pen-square.svg" alt="">
+        <div>
+          <h1>Element Forge</h1>
+          <p>Shape the pages you use.</p>
+        </div>
+      </header>
+
+      <section class="site-card" aria-labelledby="site-heading">
+        <div class="site-copy">
+          <span class="eyebrow" id="site-heading">Rules for this site</span>
+          <strong class="domain" id="domain">Loading…</strong>
+        </div>
+        <button class="primary" id="pick-element" type="button">
+          <span aria-hidden="true">⌖</span>
+          Pick element
+        </button>
+      </section>
+
+      <div class="notice" id="notice" role="status" aria-live="polite" hidden></div>
+
+      <section class="rules-section" aria-labelledby="rules-heading">
+        <div class="section-title">
+          <h2 id="rules-heading">Saved rules</h2>
+          <span class="count" id="rule-count">0</span>
+        </div>
+        <div class="rule-list" id="rule-list"></div>
+        <div class="empty-state" id="empty-state" hidden>
+          <div class="empty-icon" aria-hidden="true">◇</div>
+          <strong>No rules yet</strong>
+          <p>Pick an element on the page to create your first rule.</p>
+        </div>
+      </section>
+
+      <section class="editor" id="editor" aria-labelledby="editor-heading" hidden>
+        <div class="section-title">
+          <h2 id="editor-heading">Edit rule</h2>
+          <button class="icon-button" id="close-editor" type="button" aria-label="Close editor">×</button>
+        </div>
+
+        <label for="rule-selector">CSS selector</label>
+        <input id="rule-selector" spellcheck="false" autocomplete="off">
+
+        <label for="rule-action">Action</label>
+        <select id="rule-action">
+          <option value="hide">Hide visually</option>
+          <option value="remove">Remove from the page</option>
+          <option value="restyle">Restyle with CSS</option>
+          <option value="modify">Modify content or attribute</option>
+        </select>
+
+        <div id="style-editor" hidden>
+          <label for="rule-css">CSS declarations</label>
+          <textarea id="rule-css" spellcheck="false" placeholder="color: #e85d6a;"></textarea>
+        </div>
+
+        <div id="modify-editor" hidden>
+          <label for="rule-modify-mode">What to modify</label>
+          <select id="rule-modify-mode">
+            <option value="text">Text content</option>
+            <option value="html">Inner HTML</option>
+            <option value="attribute">Attribute</option>
+          </select>
+          <div id="attribute-editor" hidden>
+            <label for="rule-attribute">Attribute name</label>
+            <input id="rule-attribute" spellcheck="false" placeholder="title">
+          </div>
+          <label for="rule-value">Replacement value</label>
+          <textarea id="rule-value" placeholder="New value"></textarea>
+        </div>
+
+        <div class="editor-actions">
+          <button class="ghost" id="cancel-edit" type="button">Cancel</button>
+          <button class="primary" id="save-edit" type="button">Save changes</button>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

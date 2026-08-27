@@ -1,0 +1,55 @@
+{
+  "manifest_version": 3,
+  "name": "Element Forge",
+  "version": "1.0.0",
+  "description": "Pick page elements and create per-domain hide, remove, restyle, or modify rules.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvflVqeibOD/ZGPcLsVGnRdfFDQJI1d3SVSReQBNv3EW4LFhodTO38fKqlx90DYFHi5iRGH01iAQ3XVuaTHyVHMfEZWEeN0cgUb80TwzvD4ruy6JE9ZDuSEuMMkSCLz0u/34M+MDnBi7oSaCQZIdi+RB+IL3DIiopDuVbY4/zMPoJZUWMH/XmxBI3BRi4fIdp3flnqs6IvSV0JLrbWzjen21X3QaAy3OEeYM5eDnOjzXtHsitoFyRkVeFeCXVQL/fKvOuLfpWmGQc47mkTecxKKrbxHDeU3tWu0TMyRfof3iZsmz3TSCxtUvSp/46ePZmwc4dbLgBPSvVdtbuSg6LfQIDAQAB",
+  "permissions": [
+    "storage",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "action": {
+    "default_title": "Element Forge",
+    "default_popup": "src/popup/popup.html",
+    "default_icon": {
+      "16": "src/assets/icons/icon-16.png",
+      "32": "src/assets/icons/icon-32.png"
+    }
+  },
+  "icons": {
+    "16": "src/assets/icons/icon-16.png",
+    "32": "src/assets/icons/icon-32.png",
+    "48": "src/assets/icons/icon-48.png",
+    "128": "src/assets/icons/icon-128.png"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "src/assets/pen-square.svg",
+        "src/assets/fonts/*.ttf"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
+    }
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "src/shared/constants.js",
+        "src/shared/storage.js",
+        "src/shared/selector.js",
+        "src/content/rule-engine.js",
+        "src/content/picker.js",
+        "src/content/content.js"
+      ],
+      "run_at": "document_start"
+    }
+  ]
+}

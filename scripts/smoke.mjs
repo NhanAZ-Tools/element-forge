@@ -1,0 +1,413 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join, normalize, resolve } from "node:path";
+import { execFile, spawn } from "node:child_process";
+
+const projectRoot = resolve(import.meta.dirname, "..");
+const fixture = `<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <style>#link { color: rgb(0, 0, 0); }</style>
+  </head>
+  <body>
+    <aside class="promo">Promotion</aside>
+    <p id="message"><strong>Old message</strong></p>
+    <a id="link" href="#test">Link</a>
+    <section id="remove">Remove me</section>
+  </body>
+</html>`;
+
+function findCompatibleBrowser() {
+  const candidates = [
+    process.env.CHROME_PATH,
+    process.platform === "win32" && join(process.env["ProgramFiles(x86)"] || "", "Microsoft", "Edge", "Application", "msedge.exe"),
+    process.platform === "win32" && join(process.env.ProgramFiles || "", "Microsoft", "Edge", "Application", "msedge.exe"),
+    process.platform === "win32" && join(process.env.LOCALAPPDATA || "", "Chromium", "Application", "chrome.exe"),
+    process.platform === "win32" && join(process.env.ProgramFiles || "", "Chromium", "Application", "chrome.exe"),
+    process.platform === "darwin" && "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    process.platform === "linux" && "/usr/bin/chromium",
+  ].filter(Boolean);
+
+  for (const candidate of candidates) {
+    try {
+      if (normalize(candidate) && basename(candidate) && existsSync(candidate)) {
+        return candidate;
+      }
+    } catch (_error) {
+      // Try the next platform-specific path.
+    }
+  }
+  return null;
+}
+
+async function waitFor(operation, { timeout = 10_000, interval = 100 } = {}) {
+  const deadline = Date.now() + timeout;
+  let lastError;
+  while (Date.now() < deadline) {
+    try {
+      const value = await operation();
+      if (value) {
+        return value;
+      }
+    } catch (error) {
+      lastError = error;
+    }
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, interval));
+  }
+  throw lastError || new Error("Timed out waiting for the browser.");
+}
+
+async function reservePort() {
+  const server = createServer();
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const { port } = server.address();
+  await new Promise((resolveClose) => server.close(resolveClose));
+  return port;
+}
+
+function listen(server) {
+  return new Promise((resolveListen) => {
+    server.listen(0, "127.0.0.1", () => resolveListen(server.address().port));
+  });
+}
+
+function waitForExit(child, timeout = 5_000) {
+  if (child.exitCode !== null) {
+    return Promise.resolve();
+  }
+
+  return Promise.race([
+    new Promise((resolveExit) => child.once("exit", resolveExit)),
+    new Promise((resolveTimeout) => setTimeout(resolveTimeout, timeout)),
+  ]);
+}
+
+async function terminateProcessTree(child, browserProcessId) {
+  if (process.platform === "win32") {
+    const processId = browserProcessId || child.pid;
+    if (!processId) {
+      return;
+    }
+    const taskkillPath = join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
+    await new Promise((resolveTaskkill) => {
+      execFile(
+        taskkillPath,
+        ["/PID", String(processId), "/T", "/F"],
+        { windowsHide: true },
+        () => resolveTaskkill(),
+      );
+    });
+  } else if (child.exitCode === null) {
+    child.kill("SIGTERM");
+  }
+
+  await waitForExit(child);
+}
+
+class CdpSession {
+  static async connect(webSocketUrl) {
+    const session = new CdpSession(webSocketUrl);
+    await session.ready;
+    return session;
+  }
+
+  constructor(webSocketUrl) {
+    this.nextId = 1;
+    this.pending = new Map();
+    this.socket = new WebSocket(webSocketUrl);
+    this.ready = new Promise((resolveReady, rejectReady) => {
+      this.socket.addEventListener("open", resolveReady, { once: true });
+      this.socket.addEventListener("error", rejectReady, { once: true });
+    });
+    this.socket.addEventListener("message", (event) => {
+      const message = JSON.parse(event.data);
+      if (!message.id || !this.pending.has(message.id)) {
+        return;
+      }
+      const { resolveRequest, rejectRequest } = this.pending.get(message.id);
+      this.pending.delete(message.id);
+      if (message.error) {
+        rejectRequest(new Error(message.error.message));
+      } else {
+        resolveRequest(message.result);
+      }
+    });
+  }
+
+  send(method, params = {}) {
+    const id = this.nextId++;
+    return new Promise((resolveRequest, rejectRequest) => {
+      this.pending.set(id, { resolveRequest, rejectRequest });
+      this.socket.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  async evaluate(expression) {
+    const result = await this.send("Runtime.evaluate", {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    if (result.exceptionDetails) {
+      throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
+    }
+    return result.result.value;
+  }
+
+  close() {
+    this.socket.close();
+  }
+}
+
+async function createTarget(debugPort, url) {
+  const response = await fetch(
+    `http://127.0.0.1:${debugPort}/json/new?${encodeURIComponent(url)}`,
+    { method: "PUT" },
+  );
+  if (!response.ok) {
+    throw new Error(`Could not create Chrome target: ${response.status}`);
+  }
+  return response.json();
+}
+
+async function getExtensionId() {
+  const manifest = JSON.parse(await readFile(join(projectRoot, "manifest.json"), "utf8"));
+  if (!manifest.key) {
+    throw new Error("The smoke test needs manifest.key to determine the unpacked extension ID.");
+  }
+  const digest = createHash("sha256")
+    .update(Buffer.from(manifest.key, "base64"))
+    .digest()
+    .subarray(0, 16);
+  return Array.from(digest)
+    .flatMap((byte) => [byte >> 4, byte & 15])
+    .map((nibble) => String.fromCharCode(97 + nibble))
+    .join("");
+}
+
+async function waitForPageCondition(session, expression) {
+  return waitFor(async () => session.evaluate(expression), { timeout: 8_000 });
+}
+
+const browserPath = findCompatibleBrowser();
+if (!browserPath) {
+  console.log("A compatible Edge/Chromium browser was not found. Set CHROME_PATH to Edge, Chromium, or Chrome for Testing.");
+  process.exit(0);
+}
+
+const profileDirectory = await mkdtemp(join(tmpdir(), "element-forge-smoke-"));
+const expectedPrefix = "element-forge-smoke-";
+if (!basename(profileDirectory).startsWith(expectedPrefix)) {
+  throw new Error("Refusing to use an unexpected temporary profile path.");
+}
+
+const fixtureServer = createServer((_request, response) => {
+  response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+  response.end(fixture);
+});
+const fixturePort = await listen(fixtureServer);
+const debugPort = await reservePort();
+const chrome = spawn(
+  browserPath,
+  [
+    "--disable-gpu",
+    "--disable-breakpad",
+    "--disable-crash-reporter",
+    "--window-position=-10000,-10000",
+    "--window-size=800,600",
+    "--no-first-run",
+    "--no-default-browser-check",
+    `--user-data-dir=${profileDirectory}`,
+    `--disable-extensions-except=${projectRoot}`,
+    `--load-extension=${projectRoot}`,
+    `--remote-debugging-port=${debugPort}`,
+    "about:blank",
+  ],
+  { stdio: "ignore", windowsHide: true },
+);
+
+let extensionSession;
+let pageSession;
+let browserProcessId = chrome.pid;
+try {
+  await waitFor(async () => {
+    const response = await fetch(`http://127.0.0.1:${debugPort}/json/version`);
+    return response.ok;
+  });
+  const versionInfo = await (
+    await fetch(`http://127.0.0.1:${debugPort}/json/version`)
+  ).json();
+  const browserSession = await CdpSession.connect(versionInfo.webSocketDebuggerUrl);
+  const processInfo = await browserSession.send("SystemInfo.getProcessInfo");
+  browserProcessId = processInfo.processInfo.find((process) => process.type === "browser")?.id || browserProcessId;
+  browserSession.close();
+
+  const extensionId = await getExtensionId();
+  const popupTarget = await createTarget(
+    debugPort,
+    `chrome-extension://${extensionId}/src/popup/popup.html`,
+  );
+  extensionSession = await CdpSession.connect(popupTarget.webSocketDebuggerUrl);
+  const inspectExtensionContext = () => extensionSession.evaluate(`({
+      href: location.href,
+      runtimeId: chrome.runtime?.id || null,
+      hasStorage: Boolean(chrome.storage?.local),
+      pageText: document.body?.innerText?.slice(0, 200) || ""
+    })`);
+  try {
+    await waitFor(async () => {
+      const context = await inspectExtensionContext();
+      return context.hasStorage ? context : null;
+    });
+  } catch (_error) {
+    throw new Error(`Extension page did not load: ${JSON.stringify(await inspectExtensionContext())}`);
+  }
+  const popupTheme = await extensionSession.evaluate(`(async () => {
+    await document.fonts.ready;
+    const logo = document.querySelector(".logo");
+    return {
+      fontFamily: getComputedStyle(document.documentElement).fontFamily,
+      primaryColor: getComputedStyle(document.querySelector("#pick-element")).backgroundColor,
+      logoLoaded: Boolean(logo?.complete && logo.naturalWidth > 0)
+    };
+  })()`);
+  assert.match(popupTheme.fontFamily, /Space Grotesk/);
+  assert.equal(popupTheme.primaryColor, "rgb(232, 93, 106)");
+  assert.equal(popupTheme.logoLoaded, true);
+
+  const domain = "127.0.0.1";
+  const now = new Date().toISOString();
+  const rules = [
+    { id: "hide", domain, selector: ".promo", action: "hide", payload: {}, enabled: true, createdAt: now, updatedAt: now },
+    { id: "remove", domain, selector: "#remove", action: "remove", payload: {}, enabled: true, createdAt: now, updatedAt: now },
+    { id: "style", domain, selector: "#link", action: "restyle", payload: { css: "color: rgb(124, 58, 237) !important;" }, enabled: true, createdAt: now, updatedAt: now },
+    { id: "modify", domain, selector: "#message", action: "modify", payload: { mode: "text", value: "Forged", attributeName: "" }, enabled: true, createdAt: now, updatedAt: now },
+  ];
+  await extensionSession.evaluate(`new Promise((resolve, reject) => {
+    chrome.storage.local.set({ "elementForge.rules.v1": ${JSON.stringify(rules)} }, () => {
+      chrome.runtime.lastError ? reject(new Error(chrome.runtime.lastError.message)) : resolve(true);
+    });
+  })`);
+
+  const pageTarget = await createTarget(debugPort, `http://127.0.0.1:${fixturePort}/`);
+  pageSession = await CdpSession.connect(pageTarget.webSocketDebuggerUrl);
+  await waitForPageCondition(
+    pageSession,
+    `document.readyState === "complete" &&
+      getComputedStyle(document.querySelector(".promo")).display === "none" &&
+      document.querySelector("#remove") === null &&
+      document.querySelector("#message").textContent === "Forged" &&
+      getComputedStyle(document.querySelector("#link")).color === "rgb(124, 58, 237)"`,
+  );
+
+  await extensionSession.evaluate(`new Promise((resolve, reject) => {
+    chrome.storage.local.get("elementForge.rules.v1", (result) => {
+      const disabled = result["elementForge.rules.v1"].map((rule) => ({ ...rule, enabled: false }));
+      chrome.storage.local.set({ "elementForge.rules.v1": disabled }, () => {
+        chrome.runtime.lastError ? reject(new Error(chrome.runtime.lastError.message)) : resolve(true);
+      });
+    });
+  })`);
+
+  await waitForPageCondition(
+    pageSession,
+    `getComputedStyle(document.querySelector(".promo")).display !== "none" &&
+      document.querySelector("#remove") !== null &&
+      document.querySelector("#message > strong")?.textContent === "Old message" &&
+      getComputedStyle(document.querySelector("#link")).color === "rgb(0, 0, 0)"`,
+  );
+
+  await fetch(`http://127.0.0.1:${debugPort}/json/activate/${pageTarget.id}`);
+  const pickerResponse = await extensionSession.evaluate(`new Promise((resolve, reject) => {
+    chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
+      chrome.tabs.sendMessage(tab.id, { type: "element-forge:start-picker" }, (response) => {
+        chrome.runtime.lastError ? reject(new Error(chrome.runtime.lastError.message)) : resolve(response);
+      });
+    });
+  })`);
+  assert.equal(pickerResponse.ok, true);
+  await waitForPageCondition(
+    pageSession,
+    `document.querySelector('[data-element-forge-root="picker"]') !== null`,
+  );
+  const pickPoint = await pageSession.evaluate(`(() => {
+    const rectangle = document.querySelector(".promo").getBoundingClientRect();
+    return { x: rectangle.left + rectangle.width / 2, y: rectangle.top + rectangle.height / 2 };
+  })()`);
+  await pageSession.send("Input.dispatchMouseEvent", {
+    type: "mouseMoved",
+    x: pickPoint.x,
+    y: pickPoint.y,
+  });
+  await pageSession.send("Input.dispatchMouseEvent", {
+    type: "mousePressed",
+    x: pickPoint.x,
+    y: pickPoint.y,
+    button: "left",
+    clickCount: 1,
+  });
+  await pageSession.send("Input.dispatchMouseEvent", {
+    type: "mouseReleased",
+    x: pickPoint.x,
+    y: pickPoint.y,
+    button: "left",
+    clickCount: 1,
+  });
+  await waitForPageCondition(
+    pageSession,
+    `(() => {
+      const shadow = document.querySelector('[data-element-forge-root="picker"]')?.shadowRoot;
+      return shadow?.querySelector(".panel")?.classList.contains("visible") &&
+        shadow.querySelector('[name="selector"]').value.includes("promo");
+    })()`,
+  );
+  const pickerTheme = await pageSession.evaluate(`(async () => {
+    const shadow = document.querySelector('[data-element-forge-root="picker"]').shadowRoot;
+    await document.fonts.ready;
+    const logo = shadow.querySelector(".mark");
+    return {
+      fontFamily: getComputedStyle(shadow.querySelector(".panel")).fontFamily,
+      primaryColor: getComputedStyle(shadow.querySelector(".primary")).backgroundColor,
+      logoLoaded: Boolean(logo?.complete && logo.naturalWidth > 0)
+    };
+  })()`);
+  assert.match(pickerTheme.fontFamily, /Space Grotesk/);
+  assert.equal(pickerTheme.primaryColor, "rgb(232, 93, 106)");
+  assert.equal(pickerTheme.logoLoaded, true);
+  await pageSession.send("Input.dispatchKeyEvent", {
+    type: "keyDown",
+    key: "Escape",
+    code: "Escape",
+    windowsVirtualKeyCode: 27,
+  });
+  await pageSession.send("Input.dispatchKeyEvent", {
+    type: "keyUp",
+    key: "Escape",
+    code: "Escape",
+    windowsVirtualKeyCode: 27,
+  });
+  await waitForPageCondition(
+    pageSession,
+    `document.querySelector('[data-element-forge-root="picker"]') === null`,
+  );
+
+  console.log("Browser smoke test passed: all four actions, live disable/restore, and visual picker selection/cancel.");
+} finally {
+  extensionSession?.close();
+  pageSession?.close();
+  await terminateProcessTree(chrome, browserProcessId);
+  const serverClosed = new Promise((resolveClose) => fixtureServer.close(resolveClose));
+  fixtureServer.closeAllConnections();
+  await serverClosed;
+  await rm(profileDirectory, {
+    recursive: true,
+    force: true,
+    maxRetries: 10,
+    retryDelay: 250,
+  });
+}
