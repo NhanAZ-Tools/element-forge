@@ -246,7 +246,25 @@ h2 {
 }
 
 .rule-summary {
+  display: block;
+  width: 100%;
   min-width: 0;
+  margin: -4px;
+  padding: 4px;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 9px;
+  text-align: left;
+}
+
+.rule-summary:hover {
+  background: #fff2f4;
+}
+
+.rule-summary:focus-visible {
+  outline: 2px solid #e85d6a;
+  outline-offset: 2px;
 }
 
 .rule-action {
@@ -274,6 +292,14 @@ h2 {
   font: 500 10px/1.35 "Space Grotesk", sans-serif;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.preview-hint {
+  display: block;
+  margin-top: 3px;
+  color: #c9404c;
+  font-size: 9px;
+  font-weight: 650;
 }
 
 .rule-buttons {

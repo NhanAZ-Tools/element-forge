@@ -277,6 +277,13 @@ try {
   }
   const popupTheme = await extensionSession.evaluate(`(async () => {
     await document.fonts.ready;
+    await Promise.all(Array.from(document.images).map((image) => {
+      if (image.complete) return Promise.resolve();
+      return new Promise((resolveImage) => {
+        image.addEventListener("load", resolveImage, { once: true });
+        image.addEventListener("error", resolveImage, { once: true });
+      });
+    }));
     const logo = document.querySelector(".logo");
     return {
       fontFamily: getComputedStyle(document.documentElement).fontFamily,
@@ -362,6 +369,41 @@ try {
       getComputedStyle(document.querySelector("#link")).color === "rgb(232, 93, 106)"`,
   );
 
+  await fetch(`http://127.0.0.1:${debugPort}/json/activate/${pageTarget.id}`);
+  const previewResponse = await extensionSession.evaluate(`new Promise((resolve, reject) => {
+    chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
+      chrome.tabs.sendMessage(tab.id, {
+        type: "element-forge:preview-rule",
+        ruleId: "remove"
+      }, (response) => {
+        chrome.runtime.lastError ? reject(new Error(chrome.runtime.lastError.message)) : resolve(response);
+      });
+    });
+  })`);
+  assert.equal(previewResponse.ok, true);
+  assert.equal(previewResponse.matchCount, 1);
+  assert.equal(previewResponse.duration, 4200);
+  const originalPreview = await waitFor(async () => pageSession.evaluate(`(() => {
+    const root = document.querySelector('[data-element-forge-root="rule-preview"]');
+    const shadow = root?.shadowRoot;
+    const outline = shadow?.querySelector(".preview-outline");
+    return document.querySelector("#remove")?.textContent === "Remove me" && root
+      ? {
+          banner: shadow.querySelector(".preview-banner").textContent,
+          outlineCount: shadow.querySelectorAll(".preview-outline").length,
+          outlineVisible: getComputedStyle(outline).display === "block"
+        }
+      : null;
+  })()`), { timeout: 4_000 });
+  assert.match(originalPreview.banner, /Showing original Remove rule · 1 match/);
+  assert.equal(originalPreview.outlineCount, 1);
+  assert.equal(originalPreview.outlineVisible, true);
+  await waitForPageCondition(
+    pageSession,
+    `document.querySelector('[data-element-forge-root="rule-preview"]') === null &&
+      document.querySelector("#remove") === null`,
+  );
+
   await extensionSession.evaluate(`new Promise((resolve, reject) => {
     chrome.storage.local.get("elementForge.rules.v1", (result) => {
       const disabled = result["elementForge.rules.v1"].map((rule) => ({ ...rule, enabled: false }));
@@ -442,7 +484,9 @@ try {
       return shadow?.querySelector(".panel")?.classList.contains("visible") &&
         shadow.querySelector('[name="selector"]').value.includes("catalog-card") &&
         shadow.querySelector('[data-scope="similar"]').getAttribute("aria-pressed") === "true" &&
-        shadow.querySelector(".selector-meta").textContent.startsWith("3 matching");
+        shadow.querySelector(".selector-meta").textContent.startsWith("3 matching") &&
+        shadow.querySelectorAll(".match-highlight").length === 2 &&
+        getComputedStyle(shadow.querySelector(".highlight")).display === "block";
     })()`,
   );
   const pickerTheme = await pageSession.evaluate(`(async () => {
@@ -512,6 +556,8 @@ try {
         .length,
       selectedScope: shadow.querySelector('[data-scope="similar"]').getAttribute("aria-pressed"),
       selectorMatchCount: document.querySelectorAll(shadow.querySelector('[name="selector"]').value).length,
+      highlightedMatchCount: shadow.querySelectorAll(".match-highlight").length +
+        (getComputedStyle(shadow.querySelector(".highlight")).display === "block" ? 1 : 0),
       selectedRestyle,
       prefilledCss,
       cssEditorExpanded,
@@ -544,6 +590,7 @@ try {
   assert.equal(pickerTheme.loadedFontFaces, 5);
   assert.equal(pickerTheme.selectedScope, "true");
   assert.equal(pickerTheme.selectorMatchCount, 3);
+  assert.equal(pickerTheme.highlightedMatchCount, 3);
   assert.equal(pickerTheme.selectedRestyle, true);
   assert.match(pickerTheme.prefilledCss, /color: #334455;/);
   assert.match(pickerTheme.prefilledCss, /font-size: 18px;/);
@@ -576,7 +623,46 @@ try {
     `document.querySelector('[data-element-forge-root="picker"]') === null`,
   );
 
-  console.log("Browser smoke test passed: rules, loaded fonts, vector icons, branded modal, adaptive dropdowns, similar-element scope, prefilled modify fields, branding, and picker interactions.");
+  await extensionSession.send("Page.reload", { ignoreCache: true });
+  await waitFor(async () => extensionSession.evaluate(`
+    document.querySelector("#domain")?.textContent === "127.0.0.1" &&
+    document.querySelectorAll(".rule-card").length === 4
+  `), { timeout: 8_000 });
+  const previewAffordance = await extensionSession.evaluate(`({
+    summaryTag: document.querySelector(".rule-summary")?.tagName,
+    hint: document.querySelector(".preview-hint")?.textContent,
+    title: document.querySelector(".rule-summary")?.title
+  })`);
+  assert.equal(previewAffordance.summaryTag, "BUTTON");
+  assert.equal(previewAffordance.hint, "Show original");
+  assert.equal(previewAffordance.title, "Show the original element on the page");
+
+  await extensionSession.evaluate(`document.querySelector(".delete-rule").click()`);
+  await waitFor(async () => extensionSession.evaluate(`
+    !document.querySelector(".modal-layer")?.hidden
+  `));
+  await extensionSession.evaluate(`document.querySelector(".modal-confirm").click()`);
+  await waitFor(async () => extensionSession.evaluate(`
+    !document.querySelector("#notice")?.hidden &&
+    document.querySelector("#notice")?.textContent === "Rule deleted."
+  `));
+  await waitFor(async () => extensionSession.evaluate(`
+    document.querySelector("#notice")?.hidden &&
+    document.querySelector("#notice")?.textContent === ""
+  `), { timeout: 5_000 });
+  await extensionSession.evaluate(`document.querySelector(".rule-summary").click()`);
+  const cardClickPreview = await waitFor(async () => pageSession.evaluate(`(() => {
+    const root = document.querySelector('[data-element-forge-root="rule-preview"]');
+    if (!root) return null;
+    return {
+      banner: root.shadowRoot.querySelector(".preview-banner").textContent,
+      outlines: root.shadowRoot.querySelectorAll(".preview-outline").length
+    };
+  })()`), { timeout: 5_000 });
+  assert.match(cardClickPreview.banner, /Showing original/);
+  assert.ok(cardClickPreview.outlines >= 1);
+
+  console.log("Browser smoke test passed: rules, original previews, multi-match highlights, auto-dismiss notices, loaded fonts, vector icons, branded modal, adaptive dropdowns, prefilled editors, branding, and picker interactions.");
 } finally {
   extensionSession?.close();
   pageSession?.close();

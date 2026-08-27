@@ -9,8 +9,10 @@ Element Forge is a dependency-free Manifest V3 browser extension for visually se
 - **Restyle** elements with custom CSS declarations.
 - **Modify** text, inner HTML, or an element attribute.
 - Generate a focused CSS selector from the element you click, with an editable selector and live match count.
+- Outline every matching element while choosing between a single target and similar elements.
 - Save rules in `chrome.storage.local` and apply enabled rules automatically at `document_start`.
 - View, edit, enable or disable, and delete rules for the current domain from the extension popup.
+- Preview the original page elements behind any saved rule before its effect is automatically restored.
 
 The extension makes no network requests and does not send page or rule data anywhere.
 The public `manifest.key` keeps the unpacked development build's extension ID stable; it is not a secret or signing credential.
@@ -32,7 +34,7 @@ Browser-owned pages such as `chrome://settings`, extension stores, and built-in 
 2. Select **Pick element**.
 3. Move over the page and click the element you want to target.
 4. Review or edit the generated selector, choose an action, and save.
-5. Open the popup again to manage the rules saved for that domain.
+5. Open the popup again to manage the rules saved for that domain. Select a rule summary to temporarily show and highlight its original target.
 
 Press <kbd>Esc</kbd> at any time to cancel the picker. Dynamic remove and modify rules keep watching for newly inserted matching elements, which makes them work on many single-page applications.
 
@@ -52,6 +54,7 @@ src/
     custom-select.js   Accessible, fully styled dropdown component
   content/
     rule-engine.js     Reversible rule application and DOM observation
+    rule-preview.js    Temporary original-state preview and target outlines
     picker.js          Shadow-DOM-isolated picker and in-page editor
     content.js         Page bootstrap and popup messaging
   popup/
@@ -98,7 +101,7 @@ npm run smoke
 
 `npm run check` parses the manifest, verifies every referenced file exists, and syntax-checks all extension JavaScript.
 `npm run icons` regenerates all required PNG icon sizes from the SVG source.
-`npm run smoke` launches a separate temporary Edge/Chromium profile, verifies all four actions and live rule disabling on a local fixture page, checks visual selection and picker cancel, and then removes the temporary profile. Set `CHROME_PATH` to a compatible Edge, Chromium, or Chrome for Testing executable if one is installed in a nonstandard location. Official Google Chrome builds no longer allow command-line loading of unpacked extensions.
+`npm run smoke` launches a separate temporary Edge/Chromium profile, verifies all four actions, original-state previews, multi-match outlines, auto-dismiss notices, live rule disabling, visual selection, and picker cancel on a local fixture page, then removes the temporary profile. Set `CHROME_PATH` to a compatible Edge, Chromium, or Chrome for Testing executable if one is installed in a nonstandard location. Official Google Chrome builds no longer allow command-line loading of unpacked extensions.
 
 ## Practical limits
 

@@ -19,6 +19,7 @@
     MODIFY_MODES,
     MESSAGE_TYPES: Object.freeze({
       START_PICKER: "element-forge:start-picker",
+      PREVIEW_RULE: "element-forge:preview-rule",
       RULES_CHANGED: "element-forge:rules-changed",
       GET_STATUS: "element-forge:get-status",
     }),

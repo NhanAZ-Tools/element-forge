@@ -117,6 +117,7 @@
       this.shadow = null;
       this.overlay = null;
       this.overlayLabel = null;
+      this.matchOverlays = [];
       this.panel = null;
       this.customSelects = [];
       this.selectedElement = null;
@@ -187,6 +188,16 @@
             font: 600 11px/1.25 "Element Forge Space Grotesk", sans-serif;
             text-overflow: ellipsis;
             white-space: nowrap;
+          }
+          .match-highlight {
+            position: fixed;
+            z-index: 2147483645;
+            display: none;
+            pointer-events: none;
+            border: 2px solid #e85d6a;
+            background: rgba(232, 93, 106, .1);
+            border-radius: 6px;
+            box-shadow: 0 0 0 1px rgba(255, 255, 255, .86) inset;
           }
           .panel {
             position: fixed;
@@ -368,6 +379,7 @@
           .ef-select-option.selected { color: #bd3947; background: #ffe3e6; font-weight: 600; }
         </style>
         <div class="highlight"><div class="highlight-label"></div></div>
+        <div class="match-highlights"></div>
         <div class="picker-tip">Click an element to forge a rule · Esc to cancel</div>
         <section class="panel" role="dialog" aria-label="Create element rule">
           <div class="brand"><img class="mark" src="${logoUrl}" alt=""><h1>Forge a rule</h1></div>
@@ -440,7 +452,10 @@
       this.shadow
         .querySelector('[name="value"]')
         .addEventListener("input", () => this.saveCurrentModifyDraft());
-      this.shadow.querySelector('[name="selector"]').addEventListener("input", () => this.updateMatchCount());
+      this.shadow.querySelector('[name="selector"]').addEventListener("input", () => {
+        this.updateMatchCount();
+        this.renderMatchHighlights();
+      });
       for (const scopeButton of this.shadow.querySelectorAll(".scope-option")) {
         scopeButton.addEventListener("click", () => this.selectScope(scopeButton.dataset.scope));
       }
@@ -459,6 +474,7 @@
       this.panel.classList.remove("visible");
       this.shadow.querySelector(".picker-tip").classList.add("visible");
       this.overlay.style.display = "none";
+      this.clearMatchHighlights();
       this.setStatus("");
     }
 
@@ -515,9 +531,10 @@
     }
 
     handleViewportChange() {
-      const element = this.phase === "editor" ? this.selectedElement : this.hoveredElement;
-      if (element && element.isConnected) {
-        this.highlight(element);
+      if (this.phase === "editor") {
+        this.renderMatchHighlights();
+      } else if (this.hoveredElement?.isConnected) {
+        this.highlight(this.hoveredElement);
       }
       if (this.phase === "editor") {
         this.resizeCssEditor();
@@ -528,14 +545,14 @@
       return event.composedPath().includes(this.host);
     }
 
-    highlight(element) {
+    highlight(element, label = "") {
       const rectangle = element.getBoundingClientRect();
       this.overlay.style.display = "block";
       this.overlay.style.left = `${Math.max(0, rectangle.left)}px`;
       this.overlay.style.top = `${Math.max(0, rectangle.top)}px`;
       this.overlay.style.width = `${Math.max(0, rectangle.width)}px`;
       this.overlay.style.height = `${Math.max(0, rectangle.height)}px`;
-      this.overlayLabel.textContent = this.describeElement(element);
+      this.overlayLabel.textContent = label || this.describeElement(element);
 
       if (rectangle.top < 34) {
         this.overlayLabel.style.bottom = "auto";
@@ -586,7 +603,7 @@
       this.panel.classList.add("visible");
       this.updateFields();
       this.updateMatchCount();
-      this.highlight(this.selectedElement);
+      this.renderMatchHighlights();
     }
 
     selectScope(scope) {
@@ -601,6 +618,58 @@
         button.querySelector(".scope-count").textContent = this.selectorOptions[buttonScope].count;
       }
       this.updateMatchCount();
+      this.renderMatchHighlights();
+    }
+
+    clearMatchHighlights() {
+      for (const overlay of this.matchOverlays) {
+        overlay.remove();
+      }
+      this.matchOverlays = [];
+    }
+
+    renderMatchHighlights() {
+      if (this.phase !== "editor" || !this.shadow) {
+        return;
+      }
+      this.clearMatchHighlights();
+      const selector = this.shadow.querySelector('[name="selector"]').value.trim();
+      let matches;
+      try {
+        matches = Array.from(document.querySelectorAll(selector)).slice(0, 500);
+      } catch (_error) {
+        this.overlay.style.display = "none";
+        return;
+      }
+      if (!matches.length) {
+        this.overlay.style.display = "none";
+        return;
+      }
+
+      const anchor = matches.includes(this.selectedElement) ? this.selectedElement : matches[0];
+      this.highlight(
+        anchor,
+        `${this.describeElement(anchor)} · ${matches.length} match${matches.length === 1 ? "" : "es"}`,
+      );
+      const container = this.shadow.querySelector(".match-highlights");
+      for (const element of matches) {
+        if (element === anchor || !element.isConnected) {
+          continue;
+        }
+        const rectangle = element.getBoundingClientRect();
+        if (rectangle.width <= 0 || rectangle.height <= 0) {
+          continue;
+        }
+        const overlay = document.createElement("div");
+        overlay.className = "match-highlight";
+        overlay.style.display = "block";
+        overlay.style.left = `${rectangle.left}px`;
+        overlay.style.top = `${rectangle.top}px`;
+        overlay.style.width = `${rectangle.width}px`;
+        overlay.style.height = `${rectangle.height}px`;
+        container.append(overlay);
+        this.matchOverlays.push(overlay);
+      }
     }
 
     resetModifyEditor() {
@@ -803,12 +872,14 @@
       for (const customSelect of this.customSelects) {
         customSelect.destroy();
       }
+      this.clearMatchHighlights();
       this.host.remove();
       this.phase = "idle";
       this.host = null;
       this.shadow = null;
       this.overlay = null;
       this.overlayLabel = null;
+      this.matchOverlays = [];
       this.panel = null;
       this.customSelects = [];
       this.selectedElement = null;

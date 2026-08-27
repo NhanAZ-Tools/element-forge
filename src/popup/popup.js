@@ -15,6 +15,7 @@
   let currentDomain = "";
   let rules = [];
   let editingRuleId = null;
+  let noticeTimer = null;
 
   const elements = {
     domain: document.querySelector("#domain"),
@@ -159,8 +160,11 @@
     track.className = "switch-track";
     switchLabel.append(toggle, track);
 
-    const summary = document.createElement("div");
+    const summary = document.createElement("button");
     summary.className = "rule-summary";
+    summary.type = "button";
+    summary.title = "Show the original element on the page";
+    summary.setAttribute("aria-label", `Preview original ${ACTION_LABELS[rule.action]} rule`);
     const action = document.createElement("div");
     action.className = "rule-action";
     const dot = document.createElement("span");
@@ -174,7 +178,10 @@
     selector.className = "rule-selector";
     selector.title = rule.selector;
     selector.textContent = rule.selector;
-    summary.append(action, selector);
+    const previewHint = document.createElement("span");
+    previewHint.className = "preview-hint";
+    previewHint.textContent = "Show original";
+    summary.append(action, selector, previewHint);
 
     const buttons = document.createElement("div");
     buttons.className = "rule-buttons";
@@ -199,10 +206,25 @@
     buttons.append(editButton, deleteButton);
 
     toggle.addEventListener("change", () => toggleRule(rule, toggle));
+    summary.addEventListener("click", () => previewSavedRule(rule, summary));
     editButton.addEventListener("click", () => openEditor(rule));
     deleteButton.addEventListener("click", () => deleteRule(rule, deleteButton));
     card.append(switchLabel, summary, buttons);
     return card;
+  }
+
+  async function previewSavedRule(rule, button) {
+    button.disabled = true;
+    try {
+      await sendToActiveTabWithRecovery({
+        type: MESSAGE_TYPES.PREVIEW_RULE,
+        ruleId: rule.id,
+      });
+      globalScope.close();
+    } catch (error) {
+      button.disabled = false;
+      showNotice(error.message || "Could not preview the original element.");
+    }
   }
 
   async function toggleRule(rule, toggle) {
@@ -379,9 +401,21 @@
   }
 
   function showNotice(message, success = false) {
+    if (noticeTimer !== null) {
+      globalScope.clearTimeout(noticeTimer);
+    }
     elements.notice.textContent = message;
     elements.notice.classList.toggle("success", success);
     elements.notice.hidden = false;
+    noticeTimer = globalScope.setTimeout(
+      () => {
+        elements.notice.hidden = true;
+        elements.notice.textContent = "";
+        elements.notice.classList.remove("success");
+        noticeTimer = null;
+      },
+      success ? 2400 : 5000,
+    );
   }
 
   async function initialize() {

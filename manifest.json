@@ -50,6 +50,7 @@
         "src/shared/custom-select.js",
         "src/shared/font-loader.js",
         "src/content/rule-engine.js",
+        "src/content/rule-preview.js",
         "src/content/picker.js",
         "src/content/content.js"
       ],

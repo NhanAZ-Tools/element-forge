@@ -5,8 +5,18 @@
   const storage = globalScope.ElementForgeStorage;
   const domain = globalScope.location.hostname.toLowerCase();
   const engine = new globalScope.ElementForgeRuleEngine(document);
+  const rulePreview = new globalScope.ElementForgeRulePreview(document);
   let picker = null;
+  let previewTimer = null;
   let reloadSequence = Promise.resolve();
+
+  function clearRulePreview() {
+    if (previewTimer !== null) {
+      globalScope.clearTimeout(previewTimer);
+      previewTimer = null;
+    }
+    rulePreview.stop();
+  }
 
   function waitForDocumentElement() {
     if (document.documentElement) {
@@ -25,6 +35,7 @@
   }
 
   function reloadRules() {
+    clearRulePreview();
     reloadSequence = reloadSequence
       .catch(() => undefined)
       .then(async () => {
@@ -38,6 +49,7 @@
 
   async function startPicker() {
     await waitForDocumentElement();
+    await reloadRules();
     await globalScope.ElementForgeFontLoader.ensureLoaded();
     if (!picker || picker.phase === "idle") {
       picker = new globalScope.ElementForgeVisualPicker({
@@ -52,6 +64,55 @@
     picker.start();
   }
 
+  function previewRule(ruleId) {
+    clearRulePreview();
+    reloadSequence = reloadSequence
+      .catch(() => undefined)
+      .then(async () => {
+        await waitForDocumentElement();
+        await globalScope.ElementForgeFontLoader.ensureLoaded();
+        const rules = await storage.getForDomain(domain);
+        const rule = rules.find((candidate) => candidate.id === ruleId);
+        if (!rule) {
+          throw new Error("Rule not found.");
+        }
+
+        // Restore the page without any Element Forge effects so overlapping
+        // rules cannot obscure the original target being previewed.
+        engine.setRules([]);
+        let matches;
+        try {
+          matches = Array.from(document.querySelectorAll(rule.selector));
+        } catch (_error) {
+          engine.setRules(rules);
+          throw new Error("This rule has an invalid selector.");
+        }
+        if (!matches.length) {
+          engine.setRules(rules);
+          throw new Error("The original element is not currently available on this page.");
+        }
+
+        const actionLabel = rule.action.charAt(0).toUpperCase() + rule.action.slice(1);
+        let matchCount;
+        try {
+          matchCount = rulePreview.show(
+            matches,
+            `Showing original ${actionLabel} rule · ${matches.length} match${matches.length === 1 ? "" : "es"}`,
+          );
+        } catch (error) {
+          engine.setRules(rules);
+          throw error;
+        }
+        previewTimer = globalScope.setTimeout(() => {
+          previewTimer = null;
+          rulePreview.stop();
+          reloadRules().catch(() => undefined);
+        }, 4200);
+        return { rule, matchCount, duration: 4200 };
+      });
+    return reloadSequence;
+  }
+
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message || typeof message.type !== "string") {
       return undefined;
@@ -60,6 +121,13 @@
     if (message.type === MESSAGE_TYPES.START_PICKER) {
       startPicker()
         .then(() => sendResponse({ ok: true }))
+        .catch((error) => sendResponse({ ok: false, error: error.message }));
+      return true;
+    }
+
+    if (message.type === MESSAGE_TYPES.PREVIEW_RULE) {
+      previewRule(String(message.ruleId || ""))
+        .then(({ matchCount, duration }) => sendResponse({ ok: true, matchCount, duration }))
         .catch((error) => sendResponse({ ok: false, error: error.message }));
       return true;
     }
